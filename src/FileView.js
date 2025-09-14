@@ -1,10 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 
 export default function FileView() {
   const { filename } = useParams();
   const navigate = useNavigate();
-  const [isLoading, setIsLoading] = useState(true); // เพิ่ม state สำหรับ loading
+  const [isLoading, setIsLoading] = useState(true);
+  const mapDivRef = useRef(null); // ใช้ ref สำหรับ div map
+  const mapInstanceRef = useRef(null); // เก็บ instance ของแผนที่
 
   // อ่านข้อมูลจาก localStorage
   const files = JSON.parse(localStorage.getItem("files") || "{}");
@@ -28,63 +30,68 @@ export default function FileView() {
     return [];
   }
 
-  const handleBack = () => {
-    navigate(-1);
-  };
-
   const handleHome = () => {
     navigate('/');
   };
 
-  // เพิ่ม useEffect สำหรับแสดงแผนที่ (OpenStreetMap/Leaflet)
   useEffect(() => {
-    let leafletCss, script;
-    setIsLoading(true); // เริ่มต้น loading
-    if (data && data.lat && data.lng && !window.L) {
-      leafletCss = document.createElement("link");
-      leafletCss.rel = "stylesheet";
-      leafletCss.href = "https://unpkg.com/leaflet/dist/leaflet.css";
-      document.head.appendChild(leafletCss);
+    if (!data || !data.lat || !data.lng || !mapDivRef.current) return;
 
-      script = document.createElement("script");
-      script.src = "https://unpkg.com/leaflet/dist/leaflet.js";
-      script.async = true;
-      script.onload = () => {
-        if (document.getElementById("fileview-map")) {
-          if (window._fileviewMap) window._fileviewMap.remove();
-          window._fileviewMap = window.L.map("fileview-map").setView([data.lat, data.lng], 13);
-          window.L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-          }).addTo(window._fileviewMap);
-          // เพิ่ม popup บน marker
-          window.L.marker([data.lat, data.lng])
-            .addTo(window._fileviewMap)
-            .bindPopup(`<b>${data.projectName || 'โครงการ'}</b>`).openPopup();
-          setIsLoading(false); // หยุด loading เมื่อแผน่ที่โหลดเสร็จ
-        }
-      };
-      document.body.appendChild(script);
-    } else if (data && data.lat && data.lng && window.L && document.getElementById("fileview-map")) {
-      if (window._fileviewMap) window._fileviewMap.remove();
-      window._fileviewMap = window.L.map("fileview-map").setView([data.lat, data.lng], 13);
-      window.L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-      }).addTo(window._fileviewMap);
-      window.L.marker([data.lat, data.lng])
-        .addTo(window._fileviewMap)
-        .bindPopup(`<b>${data.projectName || 'โครงการ'}</b>`).openPopup();
-      setIsLoading(false);
-    }
-    // cleanup
-    return () => {
-      if (window._fileviewMap) {
-        window._fileviewMap.remove();
-        window._fileviewMap = null;
+    // โหลด Leaflet ถ้ายังไม่มี
+    const loadLeaflet = () => {
+      if (!window.L) {
+        const leafletCss = document.createElement("link");
+        leafletCss.rel = "stylesheet";
+        leafletCss.href = "https://unpkg.com/leaflet/dist/leaflet.css";
+        document.head.appendChild(leafletCss);
+
+        const script = document.createElement("script");
+        script.src = "https://unpkg.com/leaflet/dist/leaflet.js";
+        script.async = true;
+        script.onload = () => createMap();
+        document.body.appendChild(script);
+
+        return () => {
+          document.head.removeChild(leafletCss);
+          document.body.removeChild(script);
+        };
+      } else {
+        createMap();
       }
-      if (leafletCss) document.head.removeChild(leafletCss);
-      if (script) document.body.removeChild(script);
     };
-  }, [data]);
+
+    // สร้างแผนที่แค่ครั้งเดียว
+    const createMap = () => {
+      if (mapInstanceRef.current) return; // ไม่สร้างซ้ำ
+      const map = window.L.map(mapDivRef.current).setView([data.lat, data.lng], 13);
+      window.L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        attribution: '&copy; OpenStreetMap contributors',
+      }).addTo(map);
+
+      const markerIcon = window.L.icon({
+        iconUrl: "/marker.png",
+        iconSize: [40, 40],
+        iconAnchor: [20, 40],
+      });
+
+      window.L.marker([data.lat, data.lng], { icon: markerIcon })
+        .addTo(map)
+        .bindPopup(`<b>${data.projectName || 'โครงการ'}</b>`).openPopup();
+
+      mapInstanceRef.current = map;
+      setIsLoading(false);
+    };
+
+    loadLeaflet();
+
+    // cleanup เฉพาะตอน unmount
+    return () => {
+      if (mapInstanceRef.current) {
+        mapInstanceRef.current.remove();
+        mapInstanceRef.current = null;
+      }
+    };
+  }, [data]); // ไม่ต้องใส่ isLoading ใน dependency
 
   if (!data) {
     return (
@@ -99,11 +106,15 @@ export default function FileView() {
     );
   }
 
+  // กำหนดค่า userType และ loginUser จาก localStorage หรือค่าเริ่มต้น
+  const userType = localStorage.getItem("userType") || "";
+  const loginUser = localStorage.getItem("loginUser") || "";
+
   return (
     <div
       style={{
         padding: '32px 16px',
-        fontFamily: '"Roboto", Tahoma, sans-serif', // เปลี่ยนเป็นฟอนต์ที่ทันสมัย
+        fontFamily: '"Roboto", Tahoma, sans-serif',
         fontSize: 18,
         background: 'linear-gradient(135deg, #e3f0fc 0%, #f8fafc 100%)',
         minHeight: '100vh',
@@ -123,7 +134,7 @@ export default function FileView() {
           color: '#1976d2',
           marginBottom: 12,
           fontWeight: 'bold',
-          fontSize: 'clamp(24px, 5vw, 32px)', // responsive font size
+          fontSize: 'clamp(24px, 5vw, 32px)',
           letterSpacing: 1,
           textAlign: 'center',
         }}>
@@ -176,55 +187,6 @@ export default function FileView() {
           ]} />
         </Section>
 
-        {/* ส่วนแสดงแผนที่ดำเนินโครงการ */}
-        {data.lat && data.lng && (
-          <div
-            style={{
-              margin: '32px 0',
-              display: 'flex',
-              justifyContent: 'center',
-            }}
-          >
-            <div
-              style={{
-                width: '100%',
-                maxWidth: 600, // ปรับให้ responsive
-                background: '#f8fafc',
-                border: '1px solid #bcd',
-                borderRadius: '16px',
-                boxShadow: '0 2px 12px rgba(25,118,210,0.10)',
-                padding: '24px',
-                textAlign: 'center',
-              }}
-            >
-              <h2 style={{
-                color: '#1976d2',
-                marginTop: 0,
-                marginBottom: 16,
-                fontSize: 22,
-                fontWeight: 'bold',
-              }}>
-                พื้นที่ดำเนินโครงการ
-              </h2>
-              {isLoading ? (
-                <div style={{ height: 240, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                  <p style={{ color: '#1976d2', fontSize: 18 }}>กำลังโหลดแผนที่...</p>
-                </div>
-              ) : (
-                <div
-                  id="fileview-map"
-                  style={{
-                    width: '100%',
-                    height: 240,
-                    borderRadius: '8px',
-                    border: '1px solid #ccc',
-                  }}
-                ></div>
-              )}
-            </div>
-          </div>
-        )}
-
         <Link
           to="/files"
           style={buttonStyle}
@@ -232,6 +194,29 @@ export default function FileView() {
           ← กลับไปหน้ารายชื่อไฟล์
         </Link>
       </div>
+
+      {/* ปุ่มกลับ */}
+      {!(userType === "manager" && loginUser === "manager") && (
+        <button
+          onClick={() => navigate("/files")}
+          style={{
+            position: "fixed",
+            left: 32,
+            bottom: 32,
+            background: "#1976d2",
+            color: "#fff",
+            border: "none",
+            borderRadius: 8,
+            padding: "12px 28px",
+            fontSize: 18,
+            cursor: "pointer",
+            boxShadow: "0 2px 8px #bcd",
+            zIndex: 1000
+          }}
+        >
+          ← กลับไปหน้ารายชื่อไฟล์
+        </button>
+      )}
     </div>
   );
 }
